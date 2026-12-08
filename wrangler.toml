@@ -1,0 +1,7 @@
+name = "raazverse-studio"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "JOBS"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
