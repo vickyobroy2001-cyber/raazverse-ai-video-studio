@@ -1,0 +1,79 @@
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    // Telegram webhook endpoint: /telegram/<WEBHOOK_PATH_SECRET>
+    if (url.pathname === `/telegram/${env.WEBHOOK_PATH_SECRET}` && request.method === "POST") {
+      const telegramSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+      if (telegramSecret !== env.TELEGRAM_WEBHOOK_SECRET) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const update = await request.json();
+      const message = update.message;
+      if (!message?.chat?.id) return new Response("OK");
+
+      const jobId = String(update.update_id);
+      await env.JOBS.put(jobId, JSON.stringify(update), { expirationTtl: 86400 });
+
+      // Tell the user that the job was received.
+      await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          chat_id: message.chat.id,
+          text: "🎬 RAAZVERSE Studio received your request. Starting the free cloud renderer…"
+        })
+      });
+
+      // Trigger a temporary GitHub Actions runner to do the heavy work.
+      const dispatch = await fetch(
+        `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/dispatches`,
+        {
+          method: "POST",
+          headers: {
+            "Accept": "application/vnd.github+json",
+            "Authorization": `Bearer ${env.GITHUB_TOKEN}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "raazverse-studio"
+          },
+          body: JSON.stringify({
+            event_type: "telegram_job",
+            client_payload: { job_id: jobId }
+          })
+        }
+      );
+
+      if (!dispatch.ok) {
+        await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            chat_id: message.chat.id,
+            text: "⚠️ I received your request, but could not start GitHub rendering. Check the bot setup."
+          })
+        });
+        return new Response("GitHub dispatch failed", { status: 502 });
+      }
+      return new Response("OK");
+    }
+
+    // Private endpoint used by the GitHub runner to retrieve a queued Telegram update.
+    if (url.pathname === "/job" && request.method === "GET") {
+      const auth = request.headers.get("Authorization");
+      if (auth !== `Bearer ${env.WORKER_SHARED_SECRET}`) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const id = url.searchParams.get("id");
+      if (!id) return new Response("Missing id", { status: 400 });
+      const value = await env.JOBS.get(id);
+      if (!value) return new Response("Job expired or missing", { status: 404 });
+      return new Response(value, {
+        headers: { "content-type": "application/json", "cache-control": "no-store" }
+      });
+    }
+
+    return new Response("RAAZVERSE Studio is online.");
+  }
+};
